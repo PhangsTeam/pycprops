@@ -59,8 +59,9 @@ def fellwalker(data, peaks, connectivity=1, noise_threshold=0.0, lookahead_depth
     connectivity : int, optional
         Connectivity for neighbors. 1 for face neighbors, 2 for all neighbors.
     noise_threshold : float, optional
-        Tolerance for small dips in the ascent path. Allows moving to a neighbor
-        with value down to (current_val - noise_threshold). Default 0.0 (strict).
+        Tolerance for small dips in the ascent path, in the same units as
+        ``data``. Allows moving to a neighbor with value down to
+        (current_val - noise_threshold). Default 0.0 (strict).
     lookahead_depth : int, optional
         Depth of look-ahead search when stuck at a local minimum. Searches up
         to this many steps ahead to find higher peaks. Default 3.
@@ -72,17 +73,6 @@ def fellwalker(data, peaks, connectivity=1, noise_threshold=0.0, lookahead_depth
     """
     labels = np.zeros(data.shape, dtype=int)
     data_clean = np.nan_to_num(data)
-
-    # Compute reference level for noise threshold
-    data_range = np.max(data_clean) - np.min(data_clean[data_clean > 0])
-    if data_range > 0 and noise_threshold > 0 and noise_threshold < 1:
-        # If noise_threshold is given as a fraction (0-1), convert to absolute
-        if noise_threshold < 1:
-            noise_threshold_abs = noise_threshold * data_range
-        else:
-            noise_threshold_abs = noise_threshold
-    else:
-        noise_threshold_abs = noise_threshold
 
     # Mark peaks with their IDs
     for i in range(len(peaks[0])):
@@ -107,59 +97,27 @@ def fellwalker(data, peaks, connectivity=1, noise_threshold=0.0, lookahead_depth
     else:
         raise ValueError(f"Data must be 2D or 3D, got {data.ndim}D")
 
-    # Iteratively assign pixels via steepest ascent
-    changed = True
-    max_iterations = 1000
-    iteration = 0
+    # Walk uphill from every unassigned pixel.  Every pixel on a walk
+    # shares its destination, so the whole path is labelled at once and
+    # each pixel is walked only once.  Walks that end at a local maximum
+    # with no seed are marked -1 so later walks that join them stop early.
+    for idx in zip(*np.nonzero(data_clean > 0)):
+        if labels[idx] != 0:
+            continue
+        path_label, path = follow_ascent(data_clean, labels, idx, neighbors,
+                                         noise_threshold, lookahead_depth)
+        fill = path_label if path_label > 0 else -1
+        for p in path:
+            labels[p] = fill
 
-    while changed and iteration < max_iterations:
-        changed = False
-        iteration += 1
-
-        for idx in np.ndindex(data.shape):
-            if labels[idx] > 0:  # Already labeled
-                continue
-
-            current_val = data_clean[idx]
-            if current_val <= 0:  # Skip non-positive values
-                continue
-
-            # Find steepest ascent neighbor
-            best_neighbor = None
-            best_val = current_val
-            best_label = 0
-
-            for neighbor_offset in neighbors:
-                neighbor_idx = tuple(idx[i] + neighbor_offset[i]
-                                    for i in range(len(idx)))
-
-                if not all(0 <= neighbor_idx[i] < data.shape[i]
-                          for i in range(len(idx))):
-                    continue
-
-                neighbor_val = data_clean[neighbor_idx]
-                neighbor_label = labels[neighbor_idx]
-
-                if neighbor_val > best_val:
-                    best_neighbor = neighbor_idx
-                    best_val = neighbor_val
-                    best_label = 0
-                elif neighbor_label > 0:
-                    best_label = neighbor_label
-
-            if best_neighbor is not None:
-                # Follow steepest ascent with noise tolerance and look-ahead
-                path_label = follow_ascent(data_clean, labels, best_neighbor,
-                                          neighbors, noise_threshold_abs,
-                                          lookahead_depth)
-                labels[idx] = path_label
-                changed = True
-            elif best_label > 0:
-                labels[idx] = best_label
-                changed = True
-
+    # Pixels whose walk reached an unseeded maximum (e.g. a decimated
+    # leaf) join the neighbouring clump they connect to at the highest
+    # level, by flooding down from the labelled regions.
+    labels[labels < 0] = 0
+    if np.any((labels == 0) & (data_clean > 0)) and labels.max() > 0:
+        labels = watershed(-data_clean, markers=labels,
+                           mask=(data_clean > 0) | (labels > 0))
     return labels
-
 
 
 def follow_ascent(data, labels, start_idx, neighbors, noise_threshold=0.0,
@@ -167,14 +125,19 @@ def follow_ascent(data, labels, start_idx, neighbors, noise_threshold=0.0,
     """Follow steepest ascent from start_idx to find its peak.
 
     Uses noise tolerance and look-ahead to navigate around noise fluctuations.
+    Returns ``(label, path)``: the label reached (0 if the walk ends at an
+    unseeded maximum, -1 if it joins a walk already known to do so) and
+    the list of pixels visited.
     """
     current_idx = start_idx
-    visited = set()
+    visited = []
+    seen = set()
 
     while labels[current_idx] == 0:
-        if current_idx in visited:
-            return 0
-        visited.add(current_idx)
+        if current_idx in seen:
+            return 0, visited
+        seen.add(current_idx)
+        visited.append(current_idx)
 
         current_val = data[current_idx]
         best_neighbor = None
@@ -202,21 +165,21 @@ def follow_ascent(data, labels, start_idx, neighbors, noise_threshold=0.0,
         # If no uphill neighbor, try look-ahead to find a path through noise
         if noise_threshold > 0 or lookahead_depth > 0:
             lookahead_result = lookahead_search(data, labels, current_idx,
-                                               neighbors, visited,
+                                               neighbors, seen,
                                                noise_threshold, lookahead_depth,
                                                current_val)
             if lookahead_result is not None:
                 path_label, next_idx = lookahead_result
                 if path_label > 0:
-                    return path_label
+                    return path_label, visited
                 if next_idx is not None:
                     current_idx = next_idx
                     continue
 
-        # Stuck at local minimum
-        return 0
+        # Stuck at an unseeded local maximum
+        return 0, visited
 
-    return labels[current_idx]
+    return labels[current_idx], visited
 
 
 def lookahead_search(data, labels, current_idx, neighbors, visited,
@@ -338,6 +301,11 @@ def cube_decomp(s,
         asgn = SpectralCube(wslabel, s.wcs, header=s.header)
         return(asgn)
 
+    # fellwalker options; removed here (once, before looping over trunks)
+    # so every trunk sees them and they are not passed on elsewhere
+    noise_threshold = kwargs.pop('noise_threshold', 0.0)
+    lookahead_depth = kwargs.pop('lookahead_depth', 3)
+
     maxes = alllocmax(s, friends=int(friends), specfriends=specfriends)
 
     indep = pruning.all_true([pruning.min_npix(minpix),
@@ -437,9 +405,10 @@ def cube_decomp(s,
                     sublabel = random_walker(sublbimage, sublabel)
                     sublabel[~labelmask] = 0
                 elif method == 'fellwalker':
-                    noise_threshold = kwargs.pop('noise_threshold', 0.0)
-                    lookahead_depth = kwargs.pop('lookahead_depth', 3)
-                    sublabel = fellwalker(sublbimage, leaves, connectivity=1,
+                    # peaks are in full-cube coordinates; shift to the cut-out
+                    subpeaks = tuple(leaves[i] - slcs[i].start
+                                     for i in range(3))
+                    sublabel = fellwalker(sublbimage, subpeaks, connectivity=1,
                                          noise_threshold=noise_threshold,
                                          lookahead_depth=lookahead_depth)
                     sublabel[~labelmask] = 0
