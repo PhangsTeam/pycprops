@@ -307,6 +307,12 @@ def deriv_decimate_leaves(d, cube, meta,
         dsigv = reljump('v_rms') > sigdiscont
         dflux = reljump('flux') > (sigdiscont * fscale)
         goodleaf[i] = (dmajor + dminor + dsigv + dflux) >= nredun
+
+    # Always keep the brightest leaf so that the structure retains at
+    # least one kernel; otherwise its emission is left unassigned.
+    if len(leaves) > 0:
+        goodleaf[np.argmax([leaf.get_peak()[1] for leaf in leaves])] = True
+
     leaflist = []
     for i, leaf in enumerate(leaves):
         if goodleaf[i]:
@@ -438,7 +444,8 @@ def cube_decomp(s,
                                          lookahead_depth=lookahead_depth)
                     sublabel[~labelmask] = 0
                 elif method == 'watershed':
-                    sublabel = watershed(sublbimage, markers=sublabel,
+                    # watershed floods from minima, so invert to grow from peaks
+                    sublabel = watershed(-sublbimage, markers=sublabel,
                                         compactness=compactness,
                                         mask=labelmask)
                 sublabel, _,_ = relabel_sequential(sublabel)

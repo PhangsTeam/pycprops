@@ -180,15 +180,15 @@ def deconvolve_moments(moments, beam, pa, pixscale):
     outdict['pa_ex'] = (
         beam_ex_dc.pa).to(u.rad).value
     outdict['rmsx_noex'] = (
-        beam_noex.major 
+        beam_noex_dc.major 
         / pixscale
         / sig2fwhm).to(u.dimensionless_unscaled).value
     outdict['rmsy_noex'] = (
-        beam_noex.minor 
+        beam_noex_dc.minor 
         / pixscale
         / sig2fwhm).to(u.dimensionless_unscaled).value
     outdict['pa_noex'] = (
-        beam_noex.pa).to(u.rad).value
+        beam_noex_dc.pa).to(u.rad).value
     return(outdict)
 
 def cloudalyze(cube, label, 
